@@ -34,6 +34,13 @@ CREATE TABLE IF NOT EXISTS salaries (
 CREATE INDEX IF NOT EXISTS idx_employee_name ON employees(full_name);
 CREATE INDEX IF NOT EXISTS idx_attendance_date ON attendance(work_date);
 CREATE INDEX IF NOT EXISTS idx_leave_status ON leaves(status);
+CREATE TABLE IF NOT EXISTS users (
+ id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL,
+ password_salt TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('admin','employee')),
+ employee_id INTEGER UNIQUE REFERENCES employees(id) ON DELETE CASCADE,
+ created_at TEXT NOT NULL,
+ CHECK((role='admin' AND employee_id IS NULL) OR (role='employee' AND employee_id IS NOT NULL))
+);
 """
 
 

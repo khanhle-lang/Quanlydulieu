@@ -28,9 +28,28 @@ class SystemTests(unittest.TestCase):
         with self.assertRaises(sqlite3.IntegrityError): self.db.execute("INSERT INTO employees(code,full_name,hire_date,salary,status,created_at,updated_at,department_id) VALUES('x','x','2020-01-01',0,'active','x','x',999)")
 
     def test_attendance(self):
-        self.app.check_in(self.emp,'2025-01-01')
-        with self.assertRaises(sqlite3.IntegrityError): self.app.check_in(self.emp,'2025-01-01')
-        with self.assertRaises(ValueError): self.app.check_out(self.emp,'2025-01-02')
+        day = '2025-01-01'
+        self.app.check_in(self.emp, day)
+        with self.assertRaisesRegex(ValueError, 'đã chấm công vào'):
+            self.app.check_in(self.emp, day)
+        with self.assertRaisesRegex(ValueError, 'chưa chấm công vào'):
+            self.app.check_out(self.emp, '2025-01-02')
+        self.app.check_out(self.emp, day)
+        row = self.app.attendance_today(self.emp, day)
+        self.assertIsNotNone(row['check_out'])
+        with self.assertRaisesRegex(ValueError, 'đã chấm công ra'):
+            self.app.check_out(self.emp, day)
+        with self.assertRaisesRegex(ValueError, 'đã chấm công vào'):
+            self.app.check_in(self.emp, day)
+
+    def test_inactive_employee_cannot_check_in_or_out(self):
+        day = '2025-01-02'
+        self.app.check_in(self.emp, day)
+        self.app.update_employee(self.emp, status='inactive')
+        with self.assertRaisesRegex(ValueError, 'không hoạt động'):
+            self.app.check_out(self.emp, day)
+        with self.assertRaisesRegex(ValueError, 'không hoạt động'):
+            self.app.check_in(self.emp, '2025-01-03')
 
     def test_leave(self):
         with self.assertRaises(ValueError): self.app.submit_leave(self.emp,'annual','2025-02-02','2025-02-01','bad')

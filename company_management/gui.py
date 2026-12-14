@@ -6,6 +6,7 @@ from datetime import date, datetime
 
 from company_management.database import connect
 from company_management.services import Company
+from company_management.auth import authenticate, create_user, has_admin
 
 
 class CompanyWindow(tk.Tk):
@@ -17,10 +18,14 @@ class CompanyWindow(tk.Tk):
         self.configure(bg='#f3f6fa')
         self.db = connect()
         self.company = Company(self.db)
+        self.current_user = None
         self._style()
         self._layout()
         self.protocol('WM_DELETE_WINDOW', self.close)
-        self.show_dashboard()
+        if not has_admin(self.db):
+            self.show_first_admin_setup()
+        else:
+            self.show_login()
 
     def _style(self):
         style = ttk.Style(self)
@@ -30,14 +35,164 @@ class CompanyWindow(tk.Tk):
         style.configure('TButton', font=('Segoe UI', 10), padding=(10, 7))
 
     def _layout(self):
-        sidebar = tk.Frame(self, bg='#172b4d', width=220)
+        self.shell = tk.Frame(self, bg='#f3f6fa')
+        self.shell.pack(fill='both', expand=True)
+        sidebar = tk.Frame(self.shell, bg='#172b4d', width=220)
         sidebar.pack(side='left', fill='y')
         sidebar.pack_propagate(False)
         tk.Label(sidebar, text='COMPANY\nMANAGEMENT', fg='white', bg='#172b4d', font=('Segoe UI', 17, 'bold'), justify='left').pack(anchor='w', padx=22, pady=(28, 30))
-        for label, handler in [('Tổng quan', self.show_dashboard), ('Nhân viên', self.show_employees), ('Phòng ban', self.show_departments), ('Chấm công', self.show_attendance), ('Nghỉ phép', self.show_leaves), ('Tiền lương', self.show_salaries)]:
+        role = self.current_user['role'] if self.current_user else None
+        if role == 'admin':
+            navigation = [('Tổng quan', self.show_dashboard), ('Nhân viên', self.show_employees), ('Phòng ban', self.show_departments), ('Chấm công', self.show_attendance), ('Nghỉ phép', self.show_leaves), ('Tiền lương', self.show_salaries), ('Tài khoản nhân viên', self.manage_accounts), ('Đăng xuất', self.logout)]
+        elif role == 'employee':
+            navigation = [('Cổng nhân viên', self.show_employee_home), ('Đăng xuất', self.logout)]
+        else:
+            navigation = []
+        for label, handler in navigation:
             tk.Button(sidebar, text=label, command=handler, anchor='w', fg='#eaf0f8', bg='#172b4d', activebackground='#29466f', activeforeground='white', relief='flat', padx=22, pady=12, font=('Segoe UI', 11)).pack(fill='x')
-        self.content = tk.Frame(self, bg='#f3f6fa')
+        self.content = tk.Frame(self.shell, bg='#f3f6fa')
         self.content.pack(side='left', fill='both', expand=True, padx=28, pady=24)
+
+    def show_login(self):
+        if not hasattr(self, 'shell') or not self.shell.winfo_exists():
+            self._layout()
+        self.clear()
+        self.page_title('Đăng nhập', 'Đăng nhập bằng tài khoản công ty')
+        fields = [('username', 'Tên đăng nhập', ''), ('password', 'Mật khẩu', '')]
+        self.login_fields = fields
+        self.login_form = ttk.Frame(self.content)
+        self.login_form.pack(anchor='w', pady=12)
+        self.login_entries = {}
+        for index, (key, label, _default) in enumerate(fields):
+            ttk.Label(self.login_form, text=label).grid(row=index, column=0, sticky='w', padx=(0, 12), pady=6)
+            entry = ttk.Entry(self.login_form, width=38, show='*' if key == 'password' else '')
+            entry.grid(row=index, column=1, pady=6)
+            self.login_entries[key] = entry
+            entry.bind('<Return>', lambda _event: self.login_submit())
+        ttk.Button(self.login_form, text='Đăng nhập', command=self.login_submit).grid(row=len(fields), column=1, sticky='e', pady=10)
+        self.login_form.lift()
+
+    def login_submit(self):
+        username = self.login_entries['username'].get().strip()
+        password = self.login_entries['password'].get()
+        user = authenticate(self.db, username, password)
+        if not user:
+            messagebox.showerror('Đăng nhập thất bại', 'Tên đăng nhập hoặc mật khẩu không đúng.')
+            return
+        self.current_user = user
+        self.show_workspace()
+
+    def manage_accounts(self):
+        self.clear()
+        self.page_title('Tài khoản nhân viên', 'Tạo tài khoản đăng nhập gắn với hồ sơ nhân viên')
+        rows = self.db.execute("SELECT u.id,u.username,u.role,e.id employee_id,e.full_name FROM users u LEFT JOIN employees e ON e.id=u.employee_id ORDER BY u.id").fetchall()
+        tree = self.table(['ID tài khoản', 'Tên đăng nhập', 'Vai trò', 'ID nhân viên', 'Nhân viên'], [tuple(row) for row in rows])
+        self.buttonbar(('＋ Tạo tài khoản nhân viên', lambda: self.create_employee_account(tree)))
+
+    def create_employee_account(self, _tree=None):
+        employees = self.db.execute("SELECT e.id,e.full_name,e.code FROM employees e LEFT JOIN users u ON u.employee_id=e.id WHERE u.id IS NULL ORDER BY e.full_name").fetchall()
+        if not employees:
+            messagebox.showinfo('Không có nhân viên', 'Không còn nhân viên chưa được cấp tài khoản.')
+            return
+        choices = ', '.join(f"{row['id']}={row['full_name']} ({row['code']})" for row in employees)
+        values = self.prompt('Tạo tài khoản nhân viên', [('employee_id', f'Nhân viên (ID: {choices})', ''), ('username', 'Tên đăng nhập', ''), ('password', 'Mật khẩu (ít nhất 8 ký tự)', '')], password_fields={'password'})
+        if values:
+            try:
+                employee_id = int(values['employee_id'])
+                if employee_id not in {row['id'] for row in employees}:
+                    raise ValueError('ID nhân viên không nằm trong danh sách.')
+                create_user(self.db, values['username'], values['password'], 'employee', employee_id)
+                messagebox.showinfo('Đã tạo tài khoản', f"Đã tạo tài khoản '{values['username']}' cho nhân viên ID {employee_id}.")
+                self.manage_accounts()
+            except (ValueError, sqlite3.Error) as exc: messagebox.showerror('Không thể tạo tài khoản', str(exc))
+
+    def show_first_admin_setup(self):
+        if not hasattr(self, 'shell') or not self.shell.winfo_exists():
+            self._layout()
+        self.clear()
+        self.page_title('Tạo tài khoản quản trị đầu tiên', 'Chỉ xuất hiện khi cơ sở dữ liệu chưa có admin.')
+        form = ttk.Frame(self.content); form.pack(anchor='w', pady=12)
+        self.admin_setup_entries = {}
+        for index, (key, label, hidden) in enumerate((('username', 'Tên đăng nhập admin', False), ('password', 'Mật khẩu (ít nhất 8 ký tự)', True), ('confirm', 'Nhập lại mật khẩu', True))):
+            ttk.Label(form, text=label).grid(row=index, column=0, sticky='w', padx=(0, 12), pady=6)
+            entry = ttk.Entry(form, width=38, show='*' if hidden else '')
+            entry.grid(row=index, column=1, pady=6)
+            self.admin_setup_entries[key] = entry
+        ttk.Button(form, text='Tạo admin', command=self.create_first_admin).grid(row=3, column=1, sticky='e', pady=12)
+
+    def create_first_admin(self):
+        username = self.admin_setup_entries['username'].get().strip()
+        password = self.admin_setup_entries['password'].get()
+        confirm = self.admin_setup_entries['confirm'].get()
+        try:
+            if password != confirm:
+                raise ValueError('Hai mật khẩu chưa khớp.')
+            create_user(self.db, username, password, 'admin')
+            messagebox.showinfo('Hoàn tất', 'Đã tạo tài khoản admin. Hãy đăng nhập.')
+            self.show_login()
+        except (ValueError, sqlite3.Error) as exc:
+            messagebox.showerror('Không thể tạo admin', str(exc))
+
+    def show_workspace(self):
+        for widget in self.winfo_children():
+            widget.destroy()
+        self._layout()
+        if self.current_user['role'] == 'admin':
+            self.show_dashboard()
+        else:
+            self.show_employee_home()
+
+    def show_employee_home(self):
+        self.clear()
+        employee_id = self.current_user['employee_id']
+        employee = self.company.employee(employee_id)
+        self.page_title(f"Xin chào, {employee['full_name']}", 'Cổng thông tin nhân viên')
+        today_record = self.company.attendance_today(employee_id)
+        if today_record is None:
+            attendance_buttons = [('Chấm công vào hôm nay', lambda: self.employee_check_in(employee_id))]
+        elif today_record['check_out'] is None:
+            attendance_buttons = [('Đã chấm công vào: ' + today_record['check_in'][:8], lambda: self.employee_check_in(employee_id)), ('Chấm công ra hôm nay', lambda: self.employee_check_out(employee_id))]
+        else:
+            attendance_buttons = [('Đã chấm công vào: ' + today_record['check_in'][:8], None), ('Đã chấm công ra: ' + today_record['check_out'][:8], None)]
+        self.buttonbar(*attendance_buttons, ('Đăng ký nghỉ phép', self.employee_leave_request), ('Đăng xuất', self.logout))
+        self.page_title('Thông tin cá nhân')
+        dept = self.db.execute('SELECT name FROM departments WHERE id=?', (employee['department_id'],)).fetchone()
+        self.table(['Thông tin', 'Giá trị'], [['Mã nhân viên', employee['code']], ['Họ tên', employee['full_name']], ['Điện thoại', employee['phone']], ['Chức vụ', employee['job_title']], ['Phòng ban', dept['name'] if dept else 'Chưa phân phòng ban'], ['Ngày vào làm', employee['hire_date']]])
+        self.page_title('Lịch sử chấm công gần đây')
+        rows = self.db.execute('SELECT work_date,check_in,check_out,notes FROM attendance WHERE employee_id=? ORDER BY work_date DESC LIMIT 20', (employee_id,)).fetchall()
+        self.table(['Ngày', 'Giờ vào', 'Giờ ra', 'Ghi chú'], [tuple(row) for row in rows])
+        self.page_title('Đơn nghỉ phép của tôi')
+        rows = self.db.execute('SELECT id,leave_type,start_date,end_date,reason,status FROM leaves WHERE employee_id=? ORDER BY id DESC', (employee_id,)).fetchall()
+        self.table(['ID', 'Loại', 'Từ ngày', 'Đến ngày', 'Lý do', 'Trạng thái'], [tuple(row) for row in rows])
+
+    def employee_check_in(self, employee_id):
+        try:
+            ident = self.company.check_in(employee_id)
+            messagebox.showinfo('Chấm công', f'Đã chấm công vào. Mã bản ghi: {ident}')
+            self.show_employee_home()
+        except (ValueError, sqlite3.Error) as exc: messagebox.showerror('Không thể chấm công', str(exc))
+
+    def employee_check_out(self, employee_id):
+        try:
+            self.company.check_out(employee_id)
+            messagebox.showinfo('Chấm công', 'Đã ghi nhận giờ ra.')
+            self.show_employee_home()
+        except (ValueError, sqlite3.Error) as exc: messagebox.showerror('Không thể chấm công', str(exc))
+
+    def employee_leave_request(self):
+        employee_id = self.current_user['employee_id']
+        values = self.prompt('Đăng ký nghỉ phép', [('type', 'Loại annual/sick/unpaid/other', 'annual'), ('start', 'Ngày bắt đầu (YYYY-MM-DD)', ''), ('end', 'Ngày kết thúc (YYYY-MM-DD)', ''), ('reason', 'Lý do', '')])
+        if values:
+            try:
+                ident = self.company.submit_leave(employee_id, values['type'], values['start'], values['end'], values['reason'])
+                messagebox.showinfo('Đã gửi', f'Đơn nghỉ đã gửi chờ duyệt. ID: {ident}')
+                self.show_employee_home()
+            except (ValueError, sqlite3.Error) as exc: messagebox.showerror('Không thể gửi đơn', str(exc))
+
+    def logout(self):
+        self.current_user = None
+        for widget in self.winfo_children(): widget.destroy()
+        self.show_login()
 
     def clear(self):
         for widget in self.content.winfo_children():
@@ -68,16 +223,20 @@ class CompanyWindow(tk.Tk):
         bar = ttk.Frame(self.content)
         bar.pack(fill='x', pady=8)
         for label, command in items:
-            ttk.Button(bar, text=label, command=command).pack(side='left', padx=(0, 8))
+            button = ttk.Button(bar, text=label, command=command)
+            if command is None:
+                button.state(['disabled'])
+            button.pack(side='left', padx=(0, 8))
 
-    def prompt(self, title, fields):
+    def prompt(self, title, fields, password_fields=None):
+        password_fields = password_fields or set()
         dialog = tk.Toplevel(self)
         dialog.title(title); dialog.transient(self); dialog.grab_set(); dialog.resizable(False, False)
         body = ttk.Frame(dialog, padding=20); body.pack(fill='both', expand=True)
         entries = {}
         for index, (key, label, default) in enumerate(fields):
             ttk.Label(body, text=label).grid(row=index, column=0, sticky='w', padx=(0, 14), pady=7)
-            entry = ttk.Entry(body, width=38); entry.grid(row=index, column=1, pady=7)
+            entry = ttk.Entry(body, width=38, show='*' if key in password_fields else ''); entry.grid(row=index, column=1, pady=7)
             if default is not None: entry.insert(0, str(default))
             entries[key] = entry
         result = {'cancelled': True}

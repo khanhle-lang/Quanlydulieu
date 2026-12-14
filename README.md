@@ -22,6 +22,12 @@
 ## Thiết kế dữ liệu
 SQLite gồm `departments`, `employees`, `attendance`, `leaves`, `salaries`. Khóa ngoại liên kết nhân viên với phòng ban và các hồ sơ nghiệp vụ; mã nhân viên/phòng ban và kỳ lương theo nhân viên là duy nhất. Tiền lưu dạng số nguyên VND, không dùng số thực. Ngày giờ ISO 8601.
 
+## Tài khoản và phân quyền
+- Khi database chưa có tài khoản nào, lần chạy đầu sẽ yêu cầu tạo admin; với database hiện có, bản cập nhật sẽ yêu cầu tạo admin đầu tiên. Mật khẩu tối thiểu 8 ký tự và được lưu dạng PBKDF2 có salt.
+- Admin quản lý nhân viên, phòng ban, chấm công, duyệt nghỉ phép, xem/lập lương và cấp tài khoản nhân viên.
+- Nhân viên đăng nhập bằng tài khoản do admin cấp; chỉ xem hồ sơ của mình, xem lịch sử chấm công/đơn nghỉ của mình, tự chấm công và gửi yêu cầu nghỉ.
+- Tài khoản nhân viên được liên kết với một hồ sơ nhân viên; một nhân viên chỉ có tối đa một tài khoản.
+
 ## Nghiệp vụ
 - Mã nhân viên và phòng ban không trùng; không xóa phòng ban đang có nhân viên.
 - Nhân viên inactive không được chấm công; mỗi ngày chỉ một lần check-in, check-out cần có check-in.

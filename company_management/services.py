@@ -72,20 +72,59 @@ class Company:
         cur=self.db.execute("DELETE FROM departments WHERE id=? AND NOT EXISTS(SELECT 1 FROM employees WHERE department_id=?)",(department_id,department_id)); self.db.commit()
         if not cur.rowcount: raise ValueError("Không tồn tại hoặc phòng ban còn nhân viên")
 
-    def check_in(self, employee_id, work_date=None):
-        emp=self.employee(employee_id)
-        if emp['status']!='active': raise ValueError("Nhân viên không hoạt động")
-        day=work_date or date.today().isoformat()
+    def attendance_today(self, employee_id, work_date=None):
+        """Return the employee's attendance record for the date, if present."""
+        day = work_date or date.today().isoformat()
         date.fromisoformat(day)
-        cur=self.db.execute("INSERT INTO attendance(employee_id,work_date,check_in) VALUES(?,?,?)",(employee_id,day,datetime.now().strftime('%H:%M:%S'))); self.db.commit(); return cur.lastrowid
+        return self.db.execute(
+            "SELECT * FROM attendance WHERE employee_id=? AND work_date=?",
+            (employee_id, day),
+        ).fetchone()
+
+    def check_in(self, employee_id, work_date=None):
+        emp = self.employee(employee_id)
+        if emp['status'] != 'active':
+            raise ValueError("Nhân viên không hoạt động")
+        day = work_date or date.today().isoformat()
+        date.fromisoformat(day)
+        if self.attendance_today(employee_id, day):
+            raise ValueError("Bạn đã chấm công vào trong ngày hôm nay.")
+        check_in = datetime.now().strftime('%H:%M:%S.%f')
+        try:
+            cur = self.db.execute(
+                "INSERT INTO attendance(employee_id,work_date,check_in) VALUES(?,?,?)",
+                (employee_id, day, check_in),
+            )
+            self.db.commit()
+        except sqlite3.IntegrityError:
+            self.db.rollback()
+            raise ValueError("Bạn đã chấm công vào trong ngày hôm nay.") from None
+        return cur.lastrowid
 
     def check_out(self, employee_id, work_date=None):
-        day=work_date or date.today().isoformat(); date.fromisoformat(day)
-        row=self.db.execute("SELECT * FROM attendance WHERE employee_id=? AND work_date=?",(employee_id,day)).fetchone()
-        if not row: raise ValueError("Chưa check-in")
-        out=datetime.now().strftime('%H:%M:%S')
-        if out <= row['check_in']: raise ValueError("Giờ check-out phải sau check-in")
-        self.db.execute("UPDATE attendance SET check_out=? WHERE id=? AND check_out IS NULL",(out,row['id'])); self.db.commit()
+        emp = self.employee(employee_id)
+        if emp['status'] != 'active':
+            raise ValueError("Nhân viên không hoạt động")
+        day = work_date or date.today().isoformat()
+        date.fromisoformat(day)
+        row = self.attendance_today(employee_id, day)
+        if not row:
+            raise ValueError("Bạn chưa chấm công vào hôm nay.")
+        if row['check_out'] is not None:
+            raise ValueError("Bạn đã chấm công ra trong ngày hôm nay.")
+        checked_in = datetime.strptime(row['check_in'], '%H:%M:%S.%f') if '.' in row['check_in'] else datetime.strptime(row['check_in'], '%H:%M:%S')
+        checked_out = datetime.now()
+        if checked_out.time() <= checked_in.time():
+            raise ValueError("Giờ chấm công ra phải sau giờ chấm công vào.")
+        out = checked_out.strftime('%H:%M:%S.%f')
+        cur = self.db.execute(
+            "UPDATE attendance SET check_out=? WHERE id=? AND check_out IS NULL",
+            (out, row['id']),
+        )
+        if not cur.rowcount:
+            self.db.rollback()
+            raise ValueError("Bạn đã chấm công ra trong ngày hôm nay.")
+        self.db.commit()
 
     def submit_leave(self, employee_id, leave_type, start, end, reason):
         date.fromisoformat(start); date.fromisoformat(end)
